@@ -4,6 +4,7 @@ namespace common\models\shipping;
 
 use common\models\Currency;
 use common\models\shipping\util\ShippingHelper;
+use Yii;
 
 class Fedex
 {
@@ -257,11 +258,6 @@ FEDEX_PAK
 				</soapenv:Envelope>";
 
 
-            // echo '<pre>';
-            // print_r($url);
-            // print_r(htmlspecialchars($request));
-            // die();
-
             $curl = curl_init();
             curl_setopt($curl, CURLOPT_POSTFIELDS, $req_xml);
             curl_setopt($curl, CURLOPT_SSL_VERIFYPEER, false);
@@ -277,33 +273,42 @@ FEDEX_PAK
                 CURLOPT_CUSTOMREQUEST  => 'POST',
             ));
 
-            $result = utf8_encode(curl_exec($curl));
-            $result_xml = str_replace(array(':','-'), '', $result);
-            // print_r($result);
-            $xml = '';
-            libxml_use_internal_errors(true);
-            if(!empty($result))
-            {
-                $xml = simplexml_load_string(utf8_encode($result_xml));
+            $rawResult = curl_exec($curl);
+            $curlError = curl_error($curl);
+            curl_close($curl);
+
+            $rateReply = null;
+
+            if ($rawResult === false) {
+                $error = 'Unable to retrieve FedEx shipping rates at this time.';
+                Yii::warning('FedEx rate request failed: ' . $curlError, __METHOD__);
+            } elseif ($rawResult === '') {
+                $error = 'Unable to retrieve FedEx shipping rates at this time.';
+                Yii::warning('FedEx rate request returned an empty response.', __METHOD__);
+            } else {
+                $result_xml = str_replace(array(':','-'), '', $rawResult);
+                $previousXmlErrorHandling = libxml_use_internal_errors(true);
+                $xml = simplexml_load_string($result_xml);
+                $parseErrors = libxml_get_errors();
+                libxml_clear_errors();
+                libxml_use_internal_errors($previousXmlErrorHandling);
+
+                if ($xml === false) {
+                    $error = 'Unable to retrieve FedEx shipping rates at this time.';
+                    Yii::warning('FedEx rate response could not be parsed: ' . implode('; ', array_map(static function ($xmlError) {
+                        return trim($xmlError->message);
+                    }, $parseErrors)), __METHOD__);
+                } elseif (isset($xml->SOAPENVBody->RateReply)) {
+                    $rateReply = $xml->SOAPENVBody->RateReply;
+                } else {
+                    $error = 'Unable to retrieve FedEx shipping rates at this time.';
+                    Yii::warning('FedEx rate response did not include RateReply.', __METHOD__);
+                }
             }
 
-            $result = $xml->SOAPENVBody->RateReply;
+            if ($rateReply && !empty($rateReply->RateReplyDetails)) {
 
-            /*if($this->config->get('shipping_hitshippo_fedex_front_end_logs') == true)
-            {
-                echo "<pre>";
-                echo '<h3>Request</h3>';
-                print_r(htmlspecialchars($req_xml));
-                echo '<h3>Response</h3>';
-                print_r($xml);
-                echo '<h3>Response - Result</h3>';
-                print_r($result);
-                die();
-            }*/
-
-            if ($result && !empty($result->RateReplyDetails)) {
-
-                foreach ($result->RateReplyDetails as $quote) {
+                foreach ($rateReply->RateReplyDetails as $quote) {
 
                     $rate_code = ((string) $quote->ServiceType);
                     $rate_title = ((string) $quote->ServiceType);
